@@ -20,3 +20,28 @@ it('retries a definitive quota rejection without resending mail or losing the fr
 it('does not admit stale OPERA data and still permits readback of an old already-attempted job',async()=>{const stale=candidate();stale.sourceRow.sourceAt='2026-10-24T00:00:00Z';const h=harness({jobs:[stale]});await syncMissingSentRows(env,'actor','owner','khao-lak','lock','file',h.adapter,snapshot);expect(h.adapter.appendSentRow).not.toHaveBeenCalled();expect(h.calls.some(c=>c.name==='ar_tracker_append_prepare')).toBe(false);});
 it('does not let ten terminal holds starve later actionable invoices',async()=>{const blocked=Array.from({length:10},(_,i)=>({...candidate(i+1),state:'hold'}));const h=harness({jobs:[...blocked,candidate(20)]});await syncMissingSentRows(env,'actor','owner','khao-lak','lock','file',h.adapter,snapshot);expect(h.adapter.appendSentRow).toHaveBeenCalledOnce();expect(h.calls.find(c=>c.name==='ar_tracker_append_prepare')?.body.p_id).toBe('id-20');});
 it('native possible append mutation refreshes the snapshot while retaining its uncertain command',async()=>{const h=harness({result:{status:'uncertain',mutationStarted:true}});expect(await syncMissingSentRows(env,'actor','owner','khao-lak','lock','file',h.adapter,snapshot)).toEqual({changed:true,deferred:true});expect(h.adapter.read).toHaveBeenCalledOnce();expect(h.adapter.appendSentRow).toHaveBeenCalledOnce();expect(h.calls.at(-1)?.body.p_state).toBe('uncertain');});
+
+
+it('uses a fresh revalidated source across one ordinary Khao Lak sync interval',async()=>{
+ const job=candidate();job.sourceRow.sourceAt='2026-10-24T23:55:30Z';
+ const h=harness({jobs:[job]});
+ await syncMissingSentRows(env,'actor','owner','khao-lak','lock','file',h.adapter,snapshot);
+ expect(h.calls.some(c=>c.name==='ar_tracker_append_begin')).toBe(true);
+ expect(h.adapter.appendSentRow).toHaveBeenCalledOnce();
+ expect(h.calls.at(-1)?.body.p_state).toBe('written');
+});
+
+it('defers when the revalidated source exceeds the Khao Lak limit at write admission',async()=>{
+ const job=candidate();job.sourceRow.sourceAt='2026-10-24T23:51:30Z';
+ const h=harness({jobs:[job]});
+ const delegate=vi.mocked(backendRpc).getMockImplementation()!;
+ vi.mocked(backendRpc).mockImplementation(async(e,name,body)=>{
+  const result=await delegate(e,name,body);
+  if(name==='ar_tracker_append_begin')vi.setSystemTime(new Date('2026-10-25T00:02:00Z'));
+  return result;
+ });
+ await syncMissingSentRows(env,'actor','owner','khao-lak','lock','file',h.adapter,snapshot);
+ expect(h.calls.some(c=>c.name==='ar_tracker_append_begin')).toBe(true);
+ expect(h.adapter.appendSentRow).not.toHaveBeenCalled();
+ expect(h.calls.at(-1)?.body).toMatchObject({p_state:'pending',p_receipt:{mutationStarted:false}});
+});

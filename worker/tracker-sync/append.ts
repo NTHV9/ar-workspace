@@ -32,7 +32,14 @@ export async function syncMissingSentRows(env:TrackerEnv,actor:string,owner:stri
  if(env.TRACKER_SENT_ROW_APPEND_ENABLED!=='true'||!adapter.appendSentRow)return {changed:false,deferred:false};
  const page=await backendRpc<{jobs:SentAppendCandidate[];total:number}>(env,'ar_tracker_append_candidates',{p_actor:actor,p_region:region,p_lock:lock,p_offset:-1});
  if(!page||!Array.isArray(page.jobs)||page.jobs.length>100)throw Error('tracker_append_invalid');let changed=false,deferred=false,current=snapshot,mutations=0,readbacks=0;
- const staleMinutes=Number(env.REFRESH_STALE_MINUTES??30),fresh=(at:string|undefined)=>Number.isFinite(staleMinutes)&&staleMinutes>0&&typeof at==='string'&&Number.isFinite(Date.parse(at))&&Date.parse(at)<=Date.now()&&Date.parse(at)>=Date.now()-staleMinutes*60000;
+ const refreshMinutes=Number(env.REFRESH_STALE_MINUTES??30);
+ // A native append can cross one five-minute refresh interval while waiting
+ // for its tracker turn. The DB still requalifies the exact source and plan.
+ const appendFreshnessMinutes=region==='khao-lak'&&refreshMinutes===5?10:refreshMinutes;
+ const fresh=(at:string|undefined)=>{
+  const age=Date.now()-Date.parse(at??'');
+  return Number.isFinite(appendFreshnessMinutes)&&appendFreshnessMinutes>0&&age>=0&&age<=appendFreshnessMinutes*60000;
+ };
  for(const candidate of page.jobs){
   let job=candidate;
   if(['hold','conflict','written'].includes(job.state))continue;

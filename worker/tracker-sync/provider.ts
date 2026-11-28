@@ -25,9 +25,9 @@ async function check(response:Response):Promise<Response>{
  if(!response.ok){await response.body?.cancel();throw Error('tracker_provider_unavailable');}return response;
 }
 async function access(env:TrackerEnv,owner:string){try{const token=await driveToken(env,owner);await identity(token);return token;}catch{throw Error('tracker_authorization_required');}}
-async function metadata(token:string,region:RegionId,fileId:string):Promise<TrackerMetadata>{
+async function metadata(token:string,region:RegionId,fileId:string,signal?:AbortSignal):Promise<TrackerMetadata>{
  const expected=targets[region];const q=new URLSearchParams({supportsAllDrives:'true',fields:'id,name,mimeType,trashed,version,modifiedTime,md5Checksum,sha256Checksum,size,capabilities(canDownload,canEdit,canModifyContent)'});
- const value=await readJson(await check(await google('https://www.googleapis.com/drive/v3/files/'+fileId+'?'+q,token)));
+ const value=await readJson(await check(await google('https://www.googleapis.com/drive/v3/files/'+fileId+'?'+q,token,{signal})));
  if(value.id!==fileId||value.name!==expected.name||value.mimeType!==expected.mime||value.trashed!==false||typeof value.version!=='string'||!/^\d+$/.test(value.version)||typeof value.modifiedTime!=='string')throw Error('tracker_target_conflict');
  if((value.capabilities as {canDownload?:boolean}|undefined)?.canDownload!==true)throw Error('tracker_authorization_required');return value as unknown as TrackerMetadata;
 }
@@ -36,17 +36,17 @@ function strongEtag(value:unknown):value is string{return typeof value==='string
 async function v2(token:string,fileId:string,method:'GET'|'PUT',init:RequestInit={}):Promise<Response>{
  const path=method==='GET'?'https://www.googleapis.com/drive/v2/files/':'https://www.googleapis.com/upload/drive/v2/files/';
  const query=method==='GET'?new URLSearchParams({fields:'id,title,mimeType,etag',supportsAllDrives:'true'}):new URLSearchParams({uploadType:'media',supportsAllDrives:'true'});
- return fetch(path+fileId+'?'+query,{...init,method,headers:{...Object.fromEntries(new Headers(init.headers)),Authorization:'Bearer '+token},redirect:'manual',signal:AbortSignal.timeout(90000)});
+ return fetch(path+fileId+'?'+query,{...init,method,headers:{...Object.fromEntries(new Headers(init.headers)),Authorization:'Bearer '+token},redirect:'manual',signal:init.signal?AbortSignal.any([init.signal,AbortSignal.timeout(90000)]):AbortSignal.timeout(90000)});
 }
-async function etag(token:string,region:RegionId,fileId:string):Promise<string|null>{
- const response=await check(await v2(token,fileId,'GET'));const value=await readJson(response),expected=targets[region];
+async function etag(token:string,region:RegionId,fileId:string,signal?:AbortSignal):Promise<string|null>{
+ const response=await check(await v2(token,fileId,'GET',{signal}));const value=await readJson(response),expected=targets[region];
  if(value.id!==fileId||value.title!==expected.name||value.mimeType!==expected.mime)throw Error('tracker_target_conflict');return strongEtag(value.etag)?value.etag:null;
 }
-async function readStable(token:string,region:RegionId,fileId:string){
+async function readStable(token:string,region:RegionId,fileId:string,signal?:AbortSignal){
  for(let attempt=0;attempt<2;attempt++){
-  const before=await metadata(token,region,fileId),head=await etag(token,region,fileId),expected=targets[region];
+  const before=await metadata(token,region,fileId,signal),head=await etag(token,region,fileId,signal),expected=targets[region];
   const url='https://www.googleapis.com/drive/v3/files/'+fileId+(expected.mime===XLSX?'?alt=media&supportsAllDrives=true':'/export?'+new URLSearchParams({mimeType:XLSX}));
-  const bytes=await boundedBytes(await check(await google(url,token)),8*1024*1024),confirmedHead=await etag(token,region,fileId),after=await metadata(token,region,fileId);
+  const bytes=await boundedBytes(await check(await google(url,token,{signal})),8*1024*1024),confirmedHead=await etag(token,region,fileId,signal),after=await metadata(token,region,fileId,signal);
   if(before.version!==after.version||before.modifiedTime!==after.modifiedTime||before.md5Checksum!==after.md5Checksum||head!==confirmedHead)continue;
   if(expected.mime===XLSX&&before.size!==String(bytes.length))throw Error('tracker_provider_unavailable');
   if(expected.mime===XLSX&&before.sha256Checksum&&before.sha256Checksum!==await digest(bytes))throw Error('tracker_provider_unavailable');
@@ -100,8 +100,23 @@ export async function writeTrackerBatch(env:TrackerEnv,owner:string,region:Regio
  try{response=await v2(token,fileId,'PUT',{headers:{'If-Match':current.etag,'Content-Type':XLSX},body:bytes as BodyInit});}catch{return outcome('uncertain','upload_transport_unknown',true);}
  if(response.status===412){await response.body?.cancel();return outcome('conflict','cas_412',true,412);}
  if(!response.ok){await response.body?.cancel();return outcome('uncertain','upload_http_unknown',true,response.status);}await response.body?.cancel();
- try{const confirmed=await readStable(token,region,fileId);if(await digest(confirmed.bytes)!==await digest(bytes))return outcome('conflict','readback_changed',true,undefined,confirmed.version);return {status:'written',version:confirmed.version};}
- catch{return outcome('uncertain','readback_unavailable',true);}
+ // Drive may briefly serve stale metadata or fail a read after accepting the
+ // conditional upload. Only retry GETs, within a separate confirmation budget.
+ const confirmationSignal=AbortSignal.timeout(12000),expectedDigest=await digest(bytes);
+ for(const delay of [0,250,750]){
+  if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+  if(confirmationSignal.aborted)break;
+  try{
+   const confirmed=await readStable(token,region,fileId,confirmationSignal);
+   if(await digest(confirmed.bytes)===expectedDigest)return {status:'written',version:confirmed.version};
+   // A stable new version containing other bytes may belong to a collaborator.
+   if(confirmed.version!==current.version)return outcome('conflict','readback_changed',true,undefined,confirmed.version);
+  }catch(error){
+   const retryable=error instanceof TypeError||error instanceof Error&&['tracker_snapshot_changed','tracker_provider_unavailable'].includes(error.message);
+   if(!retryable)break;
+  }
+ }
+ return outcome('uncertain','readback_unavailable',true);
 }
 /** Appending is separate from date writeback: an existing identity is never
  * modified, including a deliberately blank date or a changed staff formula. */
