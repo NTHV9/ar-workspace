@@ -8,8 +8,8 @@ vi.mock('../worker/drive/provider',async importOriginal=>({...await importOrigin
 const fileId='SyntheticOriginalTracker00001',nativeId='SyntheticNativeTracker00002',owner='synthetic-owner';
 const env={REPORT_SHEET_PHUKET_ID:fileId,REPORT_SHEET_KHAOLAK_ID:nativeId,TRACKER_BLOB_CAS_ENABLED:'true'} as TrackerEnv&{TRACKER_BLOB_CAS_ENABLED:string};
 afterEach(()=>vi.unstubAllGlobals());
-function fake(options:{staleOnUpload?:boolean;responseLost?:boolean;changedAfterUpload?:boolean;wrongIdentity?:boolean;missingTag?:boolean;churn?:boolean;readOnly?:boolean;contentReadOnly?:boolean;rows?:number}={}){
- let bytes=fixture({rows:options.rows}),tag='"synthetic-tag-1"',version=1;const writes:RequestInit[]=[];
+function fake(options:{postUploadReadFailures?:number; staleOnUpload?:boolean;responseLost?:boolean;changedAfterUpload?:boolean;wrongIdentity?:boolean;missingTag?:boolean;churn?:boolean;readOnly?:boolean;contentReadOnly?:boolean;rows?:number}={}){
+ let bytes=fixture({rows:options.rows}),tag='"synthetic-tag-1"',version=1,readFailures=options.postUploadReadFailures??0;const writes:RequestInit[]=[];
  const fn=vi.fn(async(input:string|URL|Request,init:RequestInit={})=>{
   const url=new URL(String(input));
   if(url.pathname.startsWith('/upload/drive/v2/')){
@@ -21,6 +21,7 @@ function fake(options:{staleOnUpload?:boolean;responseLost?:boolean;changedAfter
   }
   if(url.pathname.startsWith('/drive/v2/'))return Response.json({id:fileId,title:'Master_KAT_AR_Tracker_Phuket.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',etag:options.missingTag?undefined:tag});
   if(url.searchParams.get('alt')==='media'){
+   if(version>1&&readFailures>0){readFailures--;return new Response(null,{status:503});}
    if(options.churn){version++;tag='"synthetic-tag-'+version+'"';}
    return new Response(bytes as BodyInit);
   }
@@ -118,4 +119,19 @@ it.each([
  const result=await writeTrackerCells(env,owner,'phuket',fileId,write);
  expect(result).toMatchObject({status:test.status,diagnostic:{code:test.code,mutationStarted:test.mutationStarted}});
  const diagnostic=Reflect.get(result,'diagnostic');expect(JSON.stringify(diagnostic)).not.toMatch(/SYNTHETIC-PRIVATE|synthetic-token|SyntheticOriginalTracker|synthetic-tag/);
+});
+
+
+it('retries a transient read after a successful upload, using only one conditional PUT',async()=>{
+ const state=fake({postUploadReadFailures:1});
+ expect(await writeTrackerCells(env,owner,'phuket',fileId,input('v2:"synthetic-tag-1"'))).toEqual({status:'written',version:'v2:"synthetic-tag-2"'});
+ expect(state.writes).toHaveLength(1);
+ expect(state.fn.mock.calls.filter(([url])=>String(url).includes('alt=media'))).toHaveLength(3);
+});
+
+it('keeps the upload uncertain when the bounded confirmation reads all fail',async()=>{
+ const state=fake({postUploadReadFailures:10});
+ expect(await writeTrackerCells(env,owner,'phuket',fileId,input('v2:"synthetic-tag-1"'))).toEqual({status:'uncertain',diagnostic:{code:'readback_unavailable',mutationStarted:true}});
+ expect(state.writes).toHaveLength(1);
+ expect(state.fn.mock.calls.filter(([url])=>String(url).includes('alt=media'))).toHaveLength(4);
 });
