@@ -1,3 +1,4 @@
+import {galaDinnerPrintLines} from './gala-display';
 import {addVoucherField} from '../../src/pdf/voucher-metadata';
 import {PDFDocument,StandardFonts,rgb,pushGraphicsState,popGraphicsState,rectangle,clip,endPath,type PDFFont,type PDFPage} from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
@@ -18,7 +19,7 @@ export function invoiceAmountWords(cents:number){if(!Number.isSafeInteger(cents)
 
 export async function renderInvoice(model:InvoiceModel,assets:InvoiceAssets):Promise<Uint8Array>{
  if(assets.hotel!==model.hotel||!supportedInvoiceTemplate(assets.version)||model.lines.length===0||model.lines.length>=4000||new Set(assets.fixedText.map(t=>t.text)).size!==6)fail();
- const displayLines=validatedInvoiceDisplayLines(model);
+ const displayLines=galaDinnerPrintLines(model,validatedInvoiceDisplayLines(model));
  const doc=await PDFDocument.create();doc.registerFontkit(fontkit);
  const latin=await doc.embedFont(StandardFonts.Helvetica),bold=await doc.embedFont(StandardFonts.HelveticaBold),thai=await doc.embedFont(Uint8Array.from(atob(noto),c=>c.charCodeAt(0)),{subset:true});
  const latinChars=new Set(latin.getCharacterSet()),thaiChars=new Set(thai.getCharacterSet());

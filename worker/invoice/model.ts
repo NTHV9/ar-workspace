@@ -1,3 +1,4 @@
+import {galaDinnerSplits} from './gala-display';
 import {isSeasonalGalaCharge} from './seasonal-gala';
 import {verifySourceClaimsDisplayMembership} from './source-claims-display-membership';
 import {createPosDisplaySuppressionCatalog} from './zero-pos-display-proof';
@@ -5,7 +6,7 @@ import {createEmbeddedCancellationCatalog,type ArEmbeddedCancellationDisplayProo
 import type {EmbeddedCancellationDisplayReadResult} from './embedded-cancellation-display-read';
 import {verifyArCountryDisplayProof,type ArCountryDisplayProof} from './country-display-proof';
 import type {CountryDisplayReadResult} from './country-display-read';
-import {UNIT,CENT,precise,abs,rounded} from './money-precision';
+import {UNIT,CENT,precise,abs,rounded,postedVatTolerance} from './money-precision';
 import {verifyArPaymentOffsetDisplayProof,type ArPaymentOffsetDisplayProof} from './payment-offset-display-proof';
 import type {PaymentOffsetDisplayReadResult} from './payment-offset-display-read';
 import {verifyArPosDisplayProof,type ArPosDisplayProof} from './pos-display-proof';
@@ -175,7 +176,7 @@ export function invoiceModel(packet:InvoicePacket,now:Date=new Date()):InvoiceMo
    }else if(vat!==0n){
     // OPERA generates VAT either on net + service or on net alone. Both bases
     // retain the posted VAT; the reconciled SVC generate is never guessed as VAT.
-    const rateTolerance=vat%CENT===0n?CENT*107n/2n:100000000n;
+    const rateTolerance=postedVatTolerance(vat);
     if(strictFullVat&&!wrapperNetComponents?.has(key)&&abs(vat*107n-grossAmount*7n)>rateTolerance){
      const definition=codes.find(c=>c.hotelId===m.hotel&&c.transactionCode===p.transactionCode);
      if(component!==root||!definition||!isSeasonalGalaCharge({
@@ -235,6 +236,10 @@ export function invoiceModel(packet:InvoicePacket,now:Date=new Date()):InvoiceMo
  // outside them reduce the account/Statement balance, not this source invoice.
  // sourceNet already reconciles exactly to OPERA's current invoice amount.
  const model:InvoiceModel={hotel:m.hotel,accountId:m.account_id,invoiceId:m.id,folio:m.folio_no,voucher,address:billAddress,company:text(a.accountName),guest:guestName,taxId:text(packet.payeeTaxNumber),room:text(stay.roomId),arrival:dateText(stay.arrivalDate),departure:dateText(stay.departureDate),adults:text(stay.adultCount),children:text(stay.childCount),confirmation:text(ids.find(r=>r.type==='Confirmation')?.id),cashierNo:text(cashier.cashierId),cashierName:text(cashier.cashierName),printDate:`${part('day')}/${part('month')}/${part('year')}`,printTime:`${part('hour')}:${part('minute')}`,lines,debit,credit,gross,taxableNet,nonTaxable,vat,outstanding:sourceNet};
+ if(strictFullVat){
+  const splits=galaDinnerSplits(model,byId,childRows,seen,taxCodes);
+  if(splits.length)model.galaDinnerSplits=splits;
+ }
  if(packet.arPosDisplayProof||packet.arPaymentOffsetDisplayProof||packet.arEmbeddedCancellationDisplayProof){
   const region=sourceClaimsVerification?.posRegion,posAuthority=region&&packet.arPosDisplayProof?verifySourceClaimsDisplayMembership(packet,region):region??posAtoms;if(packet.arPosDisplayProof&&!posAuthority)return fail('ar_pos_display_unverified');
   const groups=packet.arPosDisplayProof?[...verifyArPosDisplayProof(packet,packet.arPosDisplayProof,posAuthority!).groups,...verifySelectedWrapperDisplayGroups(packet,packet.arPosDisplayProof)]:[],catalog=packet.arPaymentOffsetDisplayProof?verifyArPaymentOffsetDisplayProof(packet,packet.arPaymentOffsetDisplayProof):undefined,suppression=packet.arEmbeddedCancellationDisplayProof?createEmbeddedCancellationCatalog(packet,packet.arEmbeddedCancellationDisplayProof):packet.arPosDisplayProof?createPosDisplaySuppressionCatalog(packet,packet.arPosDisplayProof):undefined,sourceDates=new Map(postings.map(p=>[String(p.transactionNo),text(p.transactionDate)]));return deriveInvoiceDisplayModel(model,groups,sourceDates,catalog,suppression);

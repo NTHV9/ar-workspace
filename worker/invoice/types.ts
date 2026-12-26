@@ -3,6 +3,7 @@ export const supportedInvoiceTemplate=(version:unknown)=>version===INVOICE_TEMPL
 export interface InvoiceLine {id:string;date:string;description:string;reference:string;debit:number;credit:number;sourceIds?:string[]}
 export interface InvoiceDisplayLine extends InvoiceLine {sourceIds:string[];sourceDate:string;kind:'source'|'pos-group'|'payment-offset'}
 export interface InvoiceModel {
+ galaDinnerSplits?:readonly import('./gala-display').GalaDinnerSplit[];
  hotel:string;accountId:string;invoiceId:string;folio:string;voucher:string;address:string[];
  company:string;guest:string;taxId:string;room:string;arrival:string;departure:string;adults:string;children:string;confirmation:string;cashierNo:string;cashierName:string;printDate:string;printTime:string;
  lines:InvoiceLine[];displayLines?:InvoiceDisplayLine[];paymentOffsetDisplaySource?:import('./payment-offset-display-proof').PaymentOffsetDisplayCatalog;posDisplaySuppressionSource?:import('./zero-pos-display-proof').PosDisplaySuppressionCatalog;debit:number;credit:number;gross:number;taxableNet:number;nonTaxable:number;vat:number;
