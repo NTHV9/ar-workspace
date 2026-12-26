@@ -1,3 +1,4 @@
+import {galaPackageTitle} from './seasonal-gala';
 import {readDirectZeroTaxEvidence} from './direct-zero-tax';
 import {readEmbeddedGenerateEvidence} from './embedded-generate-read';
 import {currentArTaxSource,refreshCurrentArRules} from './current-ar-tax';
@@ -63,7 +64,13 @@ export async function readInvoicePacket(reader:Reader,manifest:DocumentInvoice,q
  }
  const selectedIds=new Set(postingRows.map(p=>String(p.transactionNo))),taxByCode=new Map<string,string>();
  const packageIds=new Set(taxRows.map(e=>record(e.posting)).filter(p=>selectedIds.has(String(p.transactionNo))&&p.transactionType==='Wrapper').map(p=>String(p.referencePackageTransactionNo)));
- for(const e of taxRows){const p=record(e.posting);if(!selectedIds.has(String(p.transactionNo))&&!(p.transactionType!=='Wrapper'&&packageIds.has(String(p.referencePackageTransactionNo))))continue;if(!e.postingBreakdown)continue;for(const t of invoiceTaxEntries(record(e.postingBreakdown)))taxByCode.set(String(t.transactionCode),String(t.transactionNo));}
+ for(const e of taxRows){const p=record(e.posting);if(!selectedIds.has(String(p.transactionNo))&&!(p.transactionType!=='Wrapper'&&packageIds.has(String(p.referencePackageTransactionNo))))continue;if(!e.postingBreakdown)continue;
+  // Resolve the member's own description in the existing batched lookup. A
+  // wrapper's name alone cannot establish what is included in its room rate.
+  if(p.transactionType==='Revenue'&&!selectedIds.has(String(p.transactionNo))&&galaPackageTitle(manifest.hotel,p.transactionCode))
+   taxByCode.set(String(p.transactionCode),String(p.transactionNo));
+  for(const t of invoiceTaxEntries(record(e.postingBreakdown)))taxByCode.set(String(t.transactionCode),String(t.transactionNo));
+ }
  const taxCodes:unknown[]=[];const ids=[...taxByCode.values()];for(let offset=0;offset<ids.length;offset+=40){const details=record(await reader.invoiceTransactionDetails(ids.slice(offset,offset+40)));taxCodes.push(...list(details.trxCodesInfo));}
  const uniqueCodes=[...new Map(taxCodes.map(record).map(c=>[String(c.hotelId)+':'+String(c.transactionCode),c])).values()];
  const missingIds=[...selectedIds].filter(id=>!taxIds.has(id)),arDetails:NonNullable<InvoicePacket['arDetails']>=[];
