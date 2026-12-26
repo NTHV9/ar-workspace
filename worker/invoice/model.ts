@@ -1,3 +1,4 @@
+import {isSeasonalGalaCharge} from './seasonal-gala';
 import {verifySourceClaimsDisplayMembership} from './source-claims-display-membership';
 import {createPosDisplaySuppressionCatalog} from './zero-pos-display-proof';
 import {createEmbeddedCancellationCatalog,type ArEmbeddedCancellationDisplayProof} from './embedded-cancellation-display-proof';
@@ -175,7 +176,12 @@ export function invoiceModel(packet:InvoicePacket,now:Date=new Date()):InvoiceMo
     // OPERA generates VAT either on net + service or on net alone. Both bases
     // retain the posted VAT; the reconciled SVC generate is never guessed as VAT.
     const rateTolerance=vat%CENT===0n?CENT*107n/2n:100000000n;
-    if(strictFullVat&&!wrapperNetComponents?.has(key)&&abs(vat*107n-grossAmount*7n)>rateTolerance)return fail('current_ar_tax_unverified');
+    if(strictFullVat&&!wrapperNetComponents?.has(key)&&abs(vat*107n-grossAmount*7n)>rateTolerance){
+     const definition=codes.find(c=>c.hotelId===m.hotel&&c.transactionCode===p.transactionCode);
+     if(component!==root||!definition||!isSeasonalGalaCharge({
+      hotel:m.hotel,posting:p,definition,taxes,taxCodes,gross:grossAmount,net,vat,selectedIds:seen,sourceRows:byId
+     }))return fail('current_ar_tax_unverified');
+    }
     if(abs(vat*107n-grossAmount*7n)>rateTolerance&&abs(vat*100n-net*7n)>rateTolerance){
      if(!packet.nativeTaxControls)return fail('tax_rate_unsupported');
      needsNativeControls=true;
